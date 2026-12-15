@@ -1,40 +1,40 @@
-import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
-import {sampleCatalog} from '../src/catalog.ts';
+import { test } from 'node:test';
+import { createCatalog, proposalId, type PriceChange } from '../src/catalog.ts';
 
-const change = {id: 'sample-01', version: 1, priceCents: 1400};
-test('unapproved proposals do not write', () => {
-  const catalog = sampleCatalog();
-  assert.equal(catalog.apply(change, false).status, 'approval_required');
-  assert.deepEqual(catalog.snapshot(), {version: 1, priceCents: 1200, writes: 0});
+const original = { version: 1, priceCents: 1200 };
+const propose = (change: PriceChange) => JSON.stringify(change);
+const proposal = propose({ version: 1, priceCents: 1400 });
+
+test('an approved proposal is applied once', () => {
+  const catalog = createCatalog();
+
+  assert.equal(catalog.apply(proposal, proposalId(proposal)), 'applied');
+  assert.equal(catalog.apply(proposal, proposalId(proposal)), 'stale_version');
+  assert.deepEqual(catalog.read(), { version: 2, priceCents: 1400 });
 });
-test('an approved retry has one effect; conflicting and stale writes stop', () => {
-  const catalog = sampleCatalog();
-  const approved = catalog.apply(change, true);
-  const retried = catalog.apply(change, true);
-  assert.equal(approved.status, 'applied');
-  assert.equal(retried.status, 'already_applied');
-  if ('receipt' in approved && 'receipt' in retried) assert.deepEqual(approved.receipt, retried.receipt);
-  assert.equal(catalog.apply({...change, priceCents: 1500}, true).status, 'conflicting_retry');
-  assert.equal(catalog.apply({...change, id: 'other'}, true).status, 'stale_version');
-  assert.deepEqual(catalog.snapshot(), {version: 2, priceCents: 1400, writes: 1});
+
+test('approval does not carry over to a changed proposal', () => {
+  const catalog = createCatalog();
+  const changed = propose({ version: 1, priceCents: 1500 });
+
+  assert.equal(catalog.apply(changed, proposalId(proposal)), 'not_approved');
+  assert.deepEqual(catalog.read(), original);
 });
-test('invalid price does not consume the approval or write', () => {
-  const catalog = sampleCatalog();
-  assert.equal(catalog.apply({...change, priceCents: 0}, true).status, 'invalid_price');
-  assert.equal(catalog.snapshot().writes, 0);
+
+test('a proposal based on an old version is rejected', () => {
+  const catalog = createCatalog();
+  const stale = propose({ version: 1, priceCents: 1500 });
+  catalog.apply(proposal, proposalId(proposal));
+
+  assert.equal(catalog.apply(stale, proposalId(stale)), 'stale_version');
+  assert.deepEqual(catalog.read(), { version: 2, priceCents: 1400 });
 });
-for (const approved of [false, true]) {
-  test('CLI catches unit regression, then enforces approval: ' + approved, () => {
-    const run = spawnSync(process.execPath, ['src/demo.ts', ...(approved ? ['--approve'] : [])], {encoding: 'utf8'});
-    assert.equal(run.status, 0, run.stderr);
-    assert.match(run.stdout, /Expected 1400 cents; received 14/);
-    assert.match(run.stdout, /awaiting_human_release/);
-    assert.match(run.stdout, approved ? /writes: 1/ : /writes: 0/);
-    if (approved) {
-      assert.match(run.stdout, /already_applied/);
-      assert.match(run.stdout, /stale_version/);
-    }
-  });
-}
+
+test('an invalid price is rejected even when approved', () => {
+  const catalog = createCatalog();
+  const free = propose({ version: 1, priceCents: 0 });
+
+  assert.equal(catalog.apply(free, proposalId(free)), 'invalid_price');
+  assert.deepEqual(catalog.read(), original);
+});
