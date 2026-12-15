@@ -1,0 +1,1 @@
+{"name":"turnstone-workflow-showcase","private":true,"type":"module","engines":{"node":">=26"},"scripts":{"demo":"node src/demo.ts","test":"node --test test/*.test.ts"}}
